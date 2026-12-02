@@ -38,6 +38,12 @@ cargo llvm-cov -p pwm-core
 # 4. Cross-compile STM32F429ZI Release Firmware
 cargo build -p firmware --target thumbv7em-none-eabihf --release
 
-# 5. Offline supply chain vendor
+# 5. Anti-Brick ELF & Source Safety Gate (must pass before flashing!)
+python scripts/verify_elf_anti_brick.py target/thumbv7em-none-eabihf/release/firmware
+
+# 6. Safe Flash + Hardware Register Verification via ST-LINK GDB Server / OpenOCD
+.\scripts\hil_debug.ps1 -GdbPort 61234
+
+# 7. Offline supply chain vendor
 cargo vendor --locked vendor
 ```
