@@ -5,6 +5,7 @@
 
 set pagination off
 set confirm off
+set language c
 
 echo \n=== [1/7] STM32F429 Chip Identity (DBGMCU_IDCODE @ 0xE0042000) ===\n
 set $idcode = *(unsigned int*)0xE0042000
