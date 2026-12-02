@@ -1,0 +1,29 @@
+rules:
+  - id: stm32-forbid-option-bytes-write
+    message: "Anti-Brick: Direct access to STM32 FLASH_OPTCR / FLASH_OPTKEYR can permanently brick the MCU (RDP Level 2)."
+    severity: ERROR
+    languages: [rust]
+    pattern-regex: "0x4002_?3C(08|14)"
+
+  - id: stm32-forbid-swd-pin-lockout
+    message: "Anti-Brick: Modifying GPIOA_MODER (0x4002_0000) risks disabling SWDIO (PA13) / SWCLK (PA14)."
+    severity: ERROR
+    languages: [rust]
+    pattern-regex: "0x4002_?0000"
+
+  - id: safety-forbid-unwrap-expect
+    message: "ISO 26262: unwrap()/expect() is forbidden in safety-critical no_std Rust firmware."
+    severity: ERROR
+    languages: [rust]
+    pattern-either:
+      - pattern: $X.unwrap()
+      - pattern: $X.expect(...)
+
+  - id: safety-forbid-transmute
+    message: "ISO 26262: core::mem::transmute is forbidden; use safe explicit conversions."
+    severity: ERROR
+    languages: [rust]
+    pattern-either:
+      - pattern: core::mem::transmute(...)
+      - pattern: std::mem::transmute(...)
+      - pattern: mem::transmute(...)

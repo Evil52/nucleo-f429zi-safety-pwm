@@ -107,3 +107,30 @@ jobs:
         with:
           name: strictdoc-requirements
           path: strictdoc-out
+
+  semgrep-sast:
+    name: Semgrep SAST (Rust + Anti-Brick Rules)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Semgrep custom safety & Rust rules
+        run: semgrep scan --config .semgrep/safety-rust.yml --config p/rust --error
+
+  sonarqube-scan:
+    name: SonarQube Quality Gate
+    runs-on: ubuntu-latest
+    needs: [unit-tests-and-coverage]
+    if: vars.ENABLE_SONAR == 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage-lcov
+      - uses: SonarSource/sonarqube-scan-action@v5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL || 'https://sonarcloud.io' }}
