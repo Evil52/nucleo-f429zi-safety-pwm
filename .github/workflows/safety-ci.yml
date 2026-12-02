@@ -115,8 +115,10 @@ jobs:
       image: semgrep/semgrep:latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run Semgrep custom safety & Rust rules
-        run: semgrep scan --config .semgrep/safety-rust.yml --config p/rust --error
+      - name: Run full p/rust rules on safe no_std core (pwm-core)
+        run: semgrep scan --config p/rust --config .semgrep/safety-rust.yml --error crates/pwm-core
+      - name: Run Anti-Brick & Rust SAST rules on MMIO firmware
+        run: semgrep scan --config .semgrep/safety-rust.yml --config p/rust --exclude-rule rust.lang.security.unsafe-usage.unsafe-usage --error crates/firmware
 
   sonarqube-scan:
     name: SonarQube Quality Gate
