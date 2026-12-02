@@ -1,0 +1,79 @@
+[DOCUMENT]
+TITLE: NUCLEO-F429ZI Safety-Critical PWM LED Software Requirements (ISO 26262 / ASPICE)
+
+[REQUIREMENT]
+UID: REQ-SAF-001
+STATUS: Approved
+TITLE: Safe Initialization State
+STATEMENT: >>>
+Upon power-on or reset, the PWM controller SHALL initialize in SafeOff state
+with 0% duty cycle on primary (LD1/PB0) and secondary (LD2/PB7) outputs and
+Fault LED (LD3/PB14) deasserted.
+<<<
+RATIONALE: Prevents unintended actuation during MCU boot.
+COMMENT: Verified by pwm_core::tests::req_saf_001_starts_in_safe_off and Kani proof.
+
+[REQUIREMENT]
+UID: REQ-SAF-002
+STATUS: Approved
+TITLE: Deterministic Fail-Safe Latching
+STATEMENT: >>>
+Upon detection of any safety fault (OverTemperature, SupplyOutOfRange,
+HeartbeatTimeout, InvalidCommand, ActuatorPlausibility, or CPU exception),
+the firmware SHALL force all PWM outputs to 0%, assert LD3 (Red Fault LED),
+and latch FaultLatched until an explicit ClearFault transition to SafeOff.
+<<<
+COMMENT: Verified by pwm_core::tests::req_saf_002_fault_injection_forces_safe_state_and_latches and firmware::safe_panic.
+
+[REQUIREMENT]
+UID: REQ-SAF-003
+STATUS: Approved
+TITLE: Input Plausibility and Range Validation
+STATEMENT: >>>
+Any command specifying duty > 1000 permille or breathing step outside 1..=100
+SHALL be rejected and SHALL transition the controller into FaultLatched(InvalidCommand).
+<<<
+COMMENT: Verified by pwm_core::tests::req_saf_003_rejects_out_of_range_commands, Kani, and LibFuzzer.
+
+[REQUIREMENT]
+UID: REQ-SAF-004
+STATUS: Approved
+TITLE: Dual Watchdog Supervision (SW Heartbeat + HW IWDG)
+STATEMENT: >>>
+Three consecutive missed software heartbeats SHALL latch HeartbeatTimeout.
+A hardware Independent Watchdog (IWDG, 32 kHz LSI, ~500 ms timeout) SHALL reset
+the STM32F429ZI if the 10 ms control loop stalls.
+<<<
+COMMENT: Verified by pwm_core::tests::req_saf_004_heartbeat_timeout_latches_fault and firmware::watchdog.
+
+[REQUIREMENT]
+UID: REQ-SAF-005
+STATUS: Approved
+TITLE: Actuator Register Readback Plausibility
+STATEMENT: >>>
+After updating TIM3_CCR3, the controller SHALL read back the hardware register
+and latch ActuatorPlausibility if the readback differs from the commanded duty.
+<<<
+COMMENT: Verified by pwm_core::tests::req_saf_005_plausibility_mismatch_latches_fault.
+
+[REQUIREMENT]
+UID: REQ-SAF-006
+STATUS: Approved
+TITLE: Memory Protection Unit (MPU) & Stack Guard
+STATEMENT: >>>
+The firmware SHALL enable the Cortex-M4 MPU before starting the control loop:
+Flash RO+X, SRAM RW+XN, Peripherals Device+XN, and a 256-byte No-Access Stack Guard
+triggering MemManage fault on stack overflow.
+<<<
+COMMENT: Implemented in firmware::mpu::init_mpu.
+
+[REQUIREMENT]
+UID: REQ-SEC-001
+STATUS: Approved
+TITLE: ISO/SAE 21434 Secure Boot & Signed Flash Partitioning
+STATEMENT: >>>
+Production deployments SHALL reserve 64 KB immutable Secure Bootloader at 0x08000000
+verifying Ed25519/ECDSA-P256 signature and anti-rollback monotonic counter before
+jumping to the application image at 0x08010200.
+<<<
+COMMENT: Documented in docs/SAFETY_AND_SECURITY.md and crates/firmware/memory.x.

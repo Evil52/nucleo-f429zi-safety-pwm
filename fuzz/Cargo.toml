@@ -1,0 +1,19 @@
+[package]
+name = "pwm-fuzz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pwm-core = { path = "../crates/pwm-core" }
+
+[[bin]]
+name = "pwm_state_machine"
+path = "fuzz_targets/pwm_state_machine.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,9 @@
+[build]
+# Default host builds run tests/clippy/miri on host; cross-compile firmware with:
+# cargo build -p firmware --target thumbv7em-none-eabihf --release
+
+[target.thumbv7em-none-eabihf]
+runner = "probe-rs run --chip STM32F429ZITx"
+rustflags = [
+    "-C", "link-arg=-Tlink.x",
+]

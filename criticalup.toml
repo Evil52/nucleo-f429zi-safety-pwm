@@ -1,0 +1,14 @@
+# Ferrocene qualified toolchain manifest (ISO 26262 ASIL D / IEC 61508 SIL 4)
+# Usage with Ferrocene license: `criticalup install && criticalup run cargo build --release`
+manifest-version = 1
+
+[products.ferrocene]
+release = "stable-25.11.0"
+packages = [
+    "rustc-${rustc-host}",
+    "cargo-${rustc-host}",
+    "rust-std-${rustc-host}",
+    "rust-std-thumbv7em-none-eabihf",
+    "clippy-${rustc-host}",
+    "llvm-tools-${rustc-host}",
+]

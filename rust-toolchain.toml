@@ -1,0 +1,6 @@
+[toolchain]
+# Production builds use Ferrocene (see criticalup.toml for qualified ISO 26262 ASIL D toolchain).
+# Local/CI host & cross-compilation fallback pinned to the installed stable toolchain:
+channel = "stable"
+targets = ["thumbv7em-none-eabihf"]
+components = ["clippy", "rustfmt", "llvm-tools-preview"]

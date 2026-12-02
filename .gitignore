@@ -1,0 +1,11 @@
+/target
+/fuzz/target
+/fuzz/artifacts
+/fuzz/corpus
+/vendor
+/vendor-check
+/strictdoc-out
+*.cdx.json
+lcov.info
+**/*.rs.bk
+.DS_Store

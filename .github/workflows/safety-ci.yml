@@ -1,0 +1,107 @@
+name: Automotive Safety & Security CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  clippy-and-format:
+    name: Clippy Strict & Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+          components: clippy, rustfmt
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy -p pwm-core --all-targets -- -D warnings
+      - run: cargo clippy -p firmware --target thumbv7em-none-eabihf -- -D warnings
+
+  unit-tests-and-coverage:
+    name: Unit/Fault-Injection Tests & Coverage (LLVM-Cov)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - run: cargo test -p pwm-core --verbose
+      - run: cargo llvm-cov -p pwm-core --lcov --output-path lcov.info
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: lcov.info
+
+  miri-ub-check:
+    name: Miri UB Verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - run: cargo +nightly miri test -p pwm-core
+
+  kani-formal-verification:
+    name: Kani Formal Proofs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1
+        with:
+          args: -p pwm-core
+
+  firmware-arm-build:
+    name: STM32F429ZI Release Build & Size Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+          components: llvm-tools-preview
+      - run: cargo build -p firmware --target thumbv7em-none-eabihf --release
+      - name: Print ELF section sizes
+        run: |
+          SIZE_BIN=$(find $(rustc --print sysroot) -name llvm-size | head -n 1)
+          "$SIZE_BIN" -A target/thumbv7em-none-eabihf/release/firmware
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nucleo-f429zi-firmware-elf
+          path: target/thumbv7em-none-eabihf/release/firmware
+
+  supply-chain-and-sbom:
+    name: Supply Chain (cargo-deny, vendor, CycloneDX SBOM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: taiki-e/install-action@cargo-cyclonedx
+      - run: cargo cyclonedx --format json --spec-version 1.5
+      - run: cargo vendor --locked vendor-check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: "**/*.cdx.json"
+
+  traceability-strictdoc:
+    name: Requirements Traceability (StrictDoc)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install strictdoc
+      - run: strictdoc export docs/requirements.sdoc --output-dir strictdoc-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: strictdoc-requirements
+          path: strictdoc-out
