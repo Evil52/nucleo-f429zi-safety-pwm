@@ -1,49 +1,47 @@
-# NUCLEO-F429ZI Safety-Critical PWM LED (Automotive Rust 2026 Reference)
+# NUCLEO-F429ZI Safety-Critical PWM Reference Architecture (Bench-Verified)
 
-Production-grade embedded Rust template for **STM32 NUCLEO-F429ZI (STM32F429ZIT6)** built around the 2026 automotive functional safety & cybersecurity stack (**ISO 26262 / ASPICE / ISO 21434**).
+Safety-focused embedded Rust reference firmware and verification stack for **STM32 NUCLEO-F429ZI (STM32F429ZIT6)** aligned with **ISO 26262 / ASPICE / ISO 21434** engineering practices.
 
-## Stack Overview
+> **Scope & Qualification Status**: Bench-verified reference architecture. Core logic, formal proofs (Kani), UB checks (Miri), SAST (Clippy, Semgrep, CodeQL), Anti-Brick ELF gate, and live SWD register verification run automatically. Final series certification additionally requires licensed **Ferrocene** (`criticalup.toml`), target **MC/DC** qualification artifacts, and oscilloscope transient verification under the target physical load (see `docs/SAFETY_AND_SECURITY.md`).
+
+## Key Safety Mechanisms
 
 | Layer | Implementation |
 |---|---|
-| **Toolchain** | `no_std`, `no_alloc`, **Ferrocene** manifest (`criticalup.toml`) + pinned `rust-toolchain.toml` |
-| **Static Analysis** | Strict Clippy (`unwrap_used`, `panic`, `indexing_slicing`, `arithmetic_side_effects`, `float_arithmetic` = `deny`) |
-| **Formal & UB Verification** | **Kani** (`#[kani::proof]` in `pwm-core`) + **Miri** |
-| **Testing & Coverage** | Host unit/integration & fault-injection tests, **LLVM-Cov / MC/DC**, **LibFuzzer** (`fuzz/`) |
-| **Supply Chain** | `deny.toml` (`cargo-deny`), `cargo vendor --locked`, **CycloneDX SBOM** |
-| **Traceability** | **StrictDoc** (`docs/requirements.sdoc`, `REQ-SAF-001`..`REQ-SEC-001`) |
-| **Hardware Safety** | Cortex-M4 **MPU** (Flash RO, SRAM XN, 256 B Stack Guard), **IWDG** (500 ms), Safe-State panic/HardFault/MemManage handlers |
-| **Cybersecurity & RTOS** | **ISO/SAE 21434** Secure Boot flash map & TARA, qualified RTOS/MPU isolation notes (`docs/SAFETY_AND_SECURITY.md`) |
+| **Core (`pwm-core`)** | `#![no_std]`, `no_alloc`, `#![forbid(unsafe_code)]`, 0 dependencies, unclamped 32-bit dual-channel + `ARR` + physical pad readback |
+| **Preload-Safe Shutdown** | Bypasses `TIMx` `OCxPE=1` preload hazard: latches `GPIOB_ODR` LOW, switches `PB0`/`PB7` to GPIO Output `LOW`, clears `CCER`, and flushes shadow `CCR=0` via `EGR.UG=1` |
+| **Post-Reset Safety** | Boots strictly in `SafeOff` (0% PWM); inspects `RCC_CSR` (`IWDGRSTF`/`WWDGRSTF`) to latch `FaultLatched(WatchdogReset)` across watchdog resets; requires two-step `ClearFault` -> `SafeOff` -> `Enable` |
+| **Supervision & FTTI** | `DWT_CYCCNT` 10 ms window check + hardware `IWDG` (`PR=/4, RLR=1175` => **100.1..276.7 ms** across STM32F429 `17..47 kHz` LSI, `< 300 ms` FTTI), fed ONLY when safe-state/readback holds |
+| **Verification & CI** | Pinned `rustc 1.100.0`, `opt-level = 2` (Ferrocene profile), Kani, Miri, LLVM-Cov, LibFuzzer, Semgrep, CodeQL, `cargo-deny`, CycloneDX SBOM, StrictDoc, Anti-Brick ELF gate |
 
-## Hardware Pinout (STM32 NUCLEO-F429ZI / MB1137)
+## Hardware Pinout & Operator Controls (NUCLEO-F429ZI)
 
-- **LD1 (Green)** — `PB0` -> `TIM3_CH3` (AF2), 1 kHz PWM (`0..=1000` permille)
-- **LD2 (Blue)** — `PB7` -> `TIM4_CH2` (AF2), 1 kHz complementary PWM
-- **LD3 (Red)** — `PB14` -> Hardware Safety Fault Indicator
-- **B1 (User Button)** — `PC13` -> Live HIL / manual Fault Injection & Fault Clear
+- **LD1 (Green, `PB0`)** — `TIM3_CH3` 1 kHz PWM in `Active`; forced GPIO Output `LOW` in `SafeOff` / `FaultLatched`
+- **LD2 (Blue, `PB7`)** — `TIM4_CH2` 1 kHz complementary PWM in `Active`; forced GPIO Output `LOW` in `SafeOff` / `FaultLatched`
+- **LD3 (Red, `PB14`)** — Safety Fault Indicator (`ON` in `FaultLatched` / emergency halt)
+- **B1 (User Button, `PC13`)**:
+  - Short press (`20..490 ms`) in `SafeOff` -> `Enable` PWM breathing (`Active`)
+  - Short press (`20..490 ms`) in `Active` -> `Disable` (`SafeOff`)
+  - Long hold (`>= 500 ms`) -> Inject `FaultCode::OverTemperature` (`FaultLatched`)
+  - Short press (`20..490 ms`) after releasing fault -> `ClearFault` to `SafeOff` (does NOT auto-start PWM)
 
-## Local Verification Commands
+## Local Verification & HIL Commands
 
 ```powershell
 # 1. Strict Clippy (host core + ARM firmware)
 cargo clippy -p pwm-core --all-targets -- -D warnings
 cargo clippy -p firmware --target thumbv7em-none-eabihf -- -D warnings
 
-# 2. Unit & Fault-Injection tests
+# 2. Unit & Fault-Injection tests + Coverage
 cargo test -p pwm-core
+cargo llvm-cov -p pwm-core --summary-only
 
-# 3. Code Coverage
-cargo llvm-cov -p pwm-core
-
-# 4. Cross-compile STM32F429ZI Release Firmware
+# 3. Cross-compile STM32F429ZI Release Firmware (opt-level=2)
 cargo build -p firmware --target thumbv7em-none-eabihf --release
 
-# 5. Anti-Brick ELF & Source Safety Gate (must pass before flashing!)
+# 4. Anti-Brick ELF & Source Safety Gate
 python scripts/verify_elf_anti_brick.py target/thumbv7em-none-eabihf/release/firmware
 
-# 6. Safe Flash + Hardware Register Verification via ST-LINK GDB Server / OpenOCD
+# 5. Live Hardware GDB Register Verification (fails with exit 1 if board/GDB unavailable)
 .\scripts\hil_debug.ps1 -GdbPort 61234
-
-# 7. Offline supply chain vendor
-cargo vendor --locked vendor
 ```

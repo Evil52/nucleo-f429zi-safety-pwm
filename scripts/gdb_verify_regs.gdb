@@ -1,7 +1,5 @@
 # Hardware Register Verification Script for STM32 NUCLEO-F429ZI (ST-LINK GDB / OpenOCD)
-# Usage:
-#   arm-none-eabi-gdb -batch -ex "target extended-remote localhost:61234" \
-#       -x scripts/gdb_verify_regs.gdb target/thumbv7em-none-eabihf/release/firmware
+# Verifies SafeOff post-boot state, MPU, Option Bytes, SWD, and PWM timebase readiness.
 
 set pagination off
 set confirm off
@@ -53,31 +51,37 @@ if $cfsr != 0 || $hfsr != 0
   quit 1
 end
 
-echo \n=== [6/7] GPIOB LED Pinmux (PB0=AF2, PB7=AF2, PB14=OUT) ===\n
+echo \n=== [6/7] SafeOff Physical Pin Override (PB0=OUT LOW, PB7=OUT LOW, PB14=OUT) ===\n
 set $gpiob_moder = *(unsigned int*)0x40020400
-set $gpiob_afrl = *(unsigned int*)0x40020420
-printf "GPIOB_MODER   = 0x%08X, GPIOB_AFRL = 0x%08X\n", $gpiob_moder, $gpiob_afrl
-if (($gpiob_moder & 0x3) != 2) || ((($gpiob_moder >> 14) & 0x3) != 2) || ((($gpiob_moder >> 28) & 0x3) != 1)
-  printf "FAIL: GPIOB pin modes do not match PB0=AF, PB7=AF, PB14=OUT!\n"
+set $gpiob_idr = *(unsigned int*)0x40020410
+set $pb0_low = ($gpiob_idr & 1) == 0
+set $pb7_low = (($gpiob_idr >> 7) & 1) == 0
+printf "GPIOB_MODER   = 0x%08X, GPIOB_IDR = 0x%08X (PB0_LOW=%d, PB7_LOW=%d)\n", $gpiob_moder, $gpiob_idr, $pb0_low, $pb7_low
+if (($gpiob_moder & 0x3) != 1) || ((($gpiob_moder >> 14) & 0x3) != 1) || ((($gpiob_moder >> 28) & 0x3) != 1)
+  printf "FAIL: GPIOB pin modes in SafeOff must be GPIO Output (0b01) on PB0, PB7, PB14!\n"
+  quit 1
+end
+if !$pb0_low || !$pb7_low
+  printf "FAIL: Physical pads PB0/PB7 are NOT held LOW in SafeOff!\n"
   quit 1
 end
 
-echo \n=== [7/7] PWM Timers TIM3_CH3 (LD1) & TIM4_CH2 (LD2) ===\n
-set $tim3_cr1 = *(unsigned int*)0x40000400
+echo \n=== [7/7] PWM Timers Disconnected & Zeroed in SafeOff (TIM3 & TIM4) ===\n
+set $tim3_ccer = *(unsigned int*)0x40000420
 set $tim3_arr = *(unsigned int*)0x4000042C
 set $tim3_ccr3 = *(unsigned int*)0x4000043C
-set $tim4_cr1 = *(unsigned int*)0x40000800
+set $tim4_ccer = *(unsigned int*)0x40000820
 set $tim4_arr = *(unsigned int*)0x4000082C
 set $tim4_ccr2 = *(unsigned int*)0x40000838
-printf "TIM3: CR1=0x%X ARR=%u CCR3=%u | TIM4: CR1=0x%X ARR=%u CCR2=%u\n", $tim3_cr1, $tim3_arr, $tim3_ccr3, $tim4_cr1, $tim4_arr, $tim4_ccr2
-if ($tim3_cr1 & 1) != 1 || $tim3_arr != 999 || $tim3_ccr3 > 1000
-  printf "FAIL: TIM3 PWM configuration invalid!\n"
+printf "TIM3: CCER=0x%X ARR=%u CCR3=%u | TIM4: CCER=0x%X ARR=%u CCR2=%u\n", $tim3_ccer, $tim3_arr, $tim3_ccr3, $tim4_ccer, $tim4_arr, $tim4_ccr2
+if $tim3_ccer != 0 || $tim3_arr != 999 || $tim3_ccr3 != 0
+  printf "FAIL: TIM3 not safely zeroed/disconnected in SafeOff!\n"
   quit 1
 end
-if ($tim4_cr1 & 1) != 1 || $tim4_arr != 999 || $tim4_ccr2 > 1000
-  printf "FAIL: TIM4 PWM configuration invalid!\n"
+if $tim4_ccer != 0 || $tim4_arr != 999 || $tim4_ccr2 != 0
+  printf "FAIL: TIM4 not safely zeroed/disconnected in SafeOff!\n"
   quit 1
 end
 
-echo \n=== [HARDWARE VERIFY PASS] All STM32 NUCLEO-F429ZI registers verified! ===\n
+echo \n=== [HARDWARE VERIFY PASS] SafeOff boot & all STM32F429ZI safety registers verified! ===\n
 quit 0

@@ -1,54 +1,39 @@
-# Safety, Security, WCET & HIL Architecture (ISO 26262 / ISO 21434)
+# Safety, Security, HARA, WCET & HIL Architecture
 
-## 1. Functional Safety (ISO 26262)
+## 1. Item Definition & Hazard Analysis (ISO 26262-3 HARA)
 
-| Mechanism | Implementation | Requirement |
-|---|---|---|
-| Qualified Compiler | **Ferrocene** LTS (`criticalup.toml`), `no_std`, `no_alloc`, `#![forbid(unsafe_code)]` in `pwm-core` | ISO 26262 Part 8 (TCL) |
-| Static Analysis | Strict Clippy (`unwrap_used`, `panic`, `indexing_slicing`, `arithmetic_side_effects`, `float_arithmetic` = `deny`) | ISO 26262 Part 6 |
-| Formal Verification | **Kani** bounded model checking (`verify_safety_invariants`) + **Miri** UB checks | ISO 26262 Part 6 Table 9 |
-| Coverage | **MC/DC** via `cargo llvm-cov --mcdc` on nightly/Ferrocene | ISO 26262 Part 6 Table 12 |
-| Hardware Isolation | Cortex-M4 **MPU** (Flash RO, SRAM XN, Peripherals Device-XN, 256 B Stack Guard -> `MemManage`) | `REQ-SAF-006` |
-| Supervision | Dual Watchdog: SW Heartbeat (`MAX_HEARTBEAT_MISSES = 3`) + HW **IWDG** (32 kHz LSI, 500 ms) | `REQ-SAF-004` |
-| Safe State | `panic_handler` / `HardFault` / `MemoryManagement` immediately zero TIM3/TIM4 CCR, disable timers, assert LD3 (PB14), halt for IWDG reset | `REQ-SAF-002` |
+- **Target Item (Reference Function)**: Automotive body/indicator dual-channel PWM固态 lamp driver (`LD1/PB0` primary, `LD2/PB7` complementary).
+- **Hazard**: Unintended illumination / stuck-high output after fault or unintended re-activation following a watchdog reset.
+- **Safety Goal (`SG-01`, ASIL B)**: Prevent unintended PWM output activation; upon any internal/external fault, force both outputs to physical `0 V` (`LOW`) within **FTTI ≤ 300 ms** and remain de-energized across resets until explicit two-step fault acknowledgement + enable.
+- **Safe State**: Physical pads `PB0` and `PB7` actively driven `LOW` (`0 V`) as GPIO outputs, timer `CCER` disabled, shadow `CCR = 0` flushed via `UG = 1`, fault indicator `PB14` asserted.
 
-## 2. Qualified RTOS & Freedom from Interference (FFI)
+> **Medical / Therapeutic Actuator Caveat (IEC 62304 / ISO 14971)**:
+> De-energizing outputs (`PWM = 0%`) is a valid Safe State ONLY for fail-off loads (indicators, heaters, non-essential solenoids). For life-sustaining medical equipment (infusion pumps, ventilators, circulatory support), stopping actuation can itself harm the patient; those systems require ISO 14971 hazard analysis, IEC 62304 software safety classification (Class B/C), fallback/limp-home actuation, and independent hardware alarm/supervision circuits.
 
-This reference firmware runs a deterministic 10 ms bare-metal SysTick executive so it flashes directly onto a **NUCLEO-F429ZI**.
-For multi-task ASIL C/D ECUs:
-- Host `pwm-core` inside a qualified RTOS task (**SafeRTOS**, **AUTOSAR Classic OS**, or **QNX/VxWorks**) via a thin C/Rust FFI shim.
-- Isolate ASIL tasks from QM communication/diagnostics tasks using Cortex-M4 MPU regions (each task receives dedicated SRAM RW-XN + peripheral region descriptors on context switch).
+## 2. Worst-Case Watchdog & Reaction Timing Budget
 
-## 3. WCET & Stack Usage Budget
+Per **STM32F429ZI Datasheet Table 42**, the internal `LSI` RC oscillator spans **`17 kHz .. 47 kHz`** (nominal `32 kHz`).
+`IWDG` is configured with prescaler `PR = 0` (`/4`) and reload `RLR = 1175` (`4 * 1176 = 4704` LSI cycles):
 
-- **Control period**: `10 ms` (160,000 cycles @ 16 MHz HSI).
-- **Control tick WCET target**: `< 200 µs` (< 2% CPU budget; O(1) integer state machine, zero loops in `tick()`, zero dynamic allocation).
-- **Static stack budget**: `< 2 KB` (MPU Stack Guard placed at `0x2002_8000` reserves 32 KB top-of-SRAM for ISR + main stack).
-- **Verification**:
-  - `cargo-call-stack` static call-graph stack upper bound analysis in CI.
-  - `llvm-size` / `arm-none-eabi-size` section regression gate in CI.
-  - Hardware cycle counter (`DWT->CYCCNT`) or AbsInt aiT / RapiTime for final target certification.
+| Corner | LSI Frequency | Timeout `t_IWDG` | Assessment |
+|---|---|---|---|
+| Fast silicon corner | `47 kHz` (max) | **100.1 ms** | `10×` margin above `10 ms` control loop (no false resets) |
+| Nominal | `32 kHz` (typ) | **147.0 ms** | Nominal bench reset time |
+| Slow silicon corner | `17 kHz` (min) | **276.7 ms** | Strictly **`< 300 ms` FTTI** upper bound |
 
-## 4. Cybersecurity (ISO/SAE 21434 & UNECE R155)
+- **Synchronous fault reaction** (`OverTemperature`, `ActuatorPlausibility`, `InvalidCommand`, `HardFault`, `MemManage`, `panic`): `< 10 ms` (immediate GPIO `LOW` override + `EGR.UG = 1`, zero wait for timer update event).
+- **CPU deadlock reaction** (`IWDG` timeout -> reboot -> `RCC_CSR.IWDGRSTF` check -> `FaultLatched(WatchdogReset)`): `≤ 276.7 ms + boot (< 5 ms) < 300 ms`.
+- **Conditional Watchdog Feeding**: `IWDG` is fed ONLY when `TickReport::safe_to_feed_watchdog` confirms either valid unclamped `CCR`/`ARR` readback in `Active` mode OR verified `GPIOB_IDR` `LOW` levels on `PB0` & `PB7` in `SafeOff`/`FaultLatched`.
 
-### TARA Summary
-- **Asset**: PWM actuator output & firmware image integrity.
-- **Threats**: Unauthorized reflashing, rollback to vulnerable firmware, SRAM code execution, malformed command injection.
-- **Mitigations**:
-  1. **MPU SRAM XN**: prevents code execution from RAM.
-  2. **Secure Boot Flash Layout** (production):
-     - `0x0800_0000 – 0x0800_FFFF` (64 KB): Immutable Secure Bootloader (write-protected via STM32 Flash Option Bytes `WRP` + `RDP Level 2`).
-     - `0x0801_0000 – 0x0801_01FF` (512 B): Signed Image Header (SHA-256 hash, Ed25519/ECDSA-P256 signature, monotonic anti-rollback version).
-     - `0x0801_0200 – 0x081F_FFFF`: Application Slot A / B.
-  3. **Input Fuzzing**: `fuzz/fuzz_targets/pwm_state_machine.rs` continuously fuzzes all external command bytes.
-  4. **Supply Chain**: `cargo vendor` offline builds, `deny.toml` license/advisory gates, CycloneDX **SBOM** artifact in CI.
+## 3. Compiler & Toolchain Qualification Notes
 
-## 5. HIL & Fault Injection Plan (NUCLEO-F429ZI)
+- Release profile uses `opt-level = 2` in `Cargo.toml` to match the **Ferrocene Safety Manual** qualified optimization level.
+- Public GitHub Actions pins upstream `rustc 1.100.0` (`dtolnay/rust-toolchain` + `rust-version = "1.100.0"`). For formal ISO 26262 Part 8 qualification, switch CI runners to licensed **Ferrocene** via `criticalup.toml` and collect qualified **MC/DC** coverage + oscilloscope fault-transition captures across PWM phases.
 
-1. Flash via `probe-rs run --chip STM32F429ZITx --release`.
-2. Observe complementary 1 kHz PWM breathing on **LD1 (Green, PB0)** and **LD2 (Blue, PB7)** via oscilloscope/logic analyzer.
-3. Press **User Button B1 (PC13)** (or drive PC13 from HIL rig) to inject `FaultCode::OverTemperature`:
-   - Verify LD1 & LD2 drop to 0% duty within 10 ms.
-   - Verify **LD3 (Red, PB14)** latches ON.
-4. Press **B1** again to issue `ClearFault` -> verify clean return to `SafeOff` -> `Active`.
-5. Fault-inject register corruption / stack overflow via debugger (`probe-rs` / Trace32) -> verify `MemManage` / `ActuatorPlausibility` safe-state halt and IWDG reset within ~500 ms.
+## 4. Cybersecurity (ISO/SAE 21434) & Secure Boot Flash Map
+
+- **MPU SRAM XN**: prevents code execution from RAM; 256 B Stack Guard at `0x2002_8000` traps stack overflow via `MemManage`.
+- **Production Flash Map**:
+  - `0x0800_0000 – 0x0800_FFFF` (64 KB): Immutable Secure Bootloader (`WRP` protected).
+  - `0x0801_0000 – 0x0801_01FF` (512 B): Signed Image Header (SHA-256 + Ed25519/ECDSA-P256 + anti-rollback counter).
+  - `0x0801_0200 – 0x081F_FFFF`: Application image.

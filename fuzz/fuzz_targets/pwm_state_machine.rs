@@ -2,31 +2,47 @@
 
 use libfuzzer_sys::fuzz_target;
 use pwm_core::{
-    ControlCommand, FaultCode, MAX_DUTY_PERMILLE, PwmActuator, SafePwmController, SafetyState,
+    ActuatorReadback, ControlCommand, EXPECTED_PWM_ARR, FaultCode, MAX_DUTY_PERMILLE, PwmActuator,
+    SafePwmController, SafetyState,
 };
 
 struct FuzzActuator {
-    primary: u16,
-    secondary: u16,
+    primary_ccr: u32,
+    secondary_ccr: u32,
+    deenergized: bool,
     fault_led: bool,
     corrupt_readback: bool,
+    stuck_pin: bool,
 }
 
 impl PwmActuator for FuzzActuator {
-    fn set_primary_duty(&mut self, duty_permille: u16) {
-        self.primary = duty_permille;
+    fn set_pwm_duties(&mut self, primary_permille: u16, secondary_permille: u16) {
+        self.deenergized = false;
+        self.primary_ccr = if self.corrupt_readback {
+            u32::from(primary_permille).wrapping_add(1)
+        } else {
+            u32::from(primary_permille)
+        };
+        self.secondary_ccr = u32::from(secondary_permille);
     }
-    fn set_secondary_duty(&mut self, duty_permille: u16) {
-        self.secondary = duty_permille;
+
+    fn force_safe_outputs(&mut self) {
+        self.primary_ccr = 0;
+        self.secondary_ccr = 0;
+        self.deenergized = !self.stuck_pin;
     }
+
     fn set_fault_led(&mut self, active: bool) {
         self.fault_led = active;
     }
-    fn readback_primary_duty(&self) -> u16 {
-        if self.corrupt_readback {
-            self.primary.wrapping_add(1)
-        } else {
-            self.primary
+
+    fn readback(&self) -> ActuatorReadback {
+        ActuatorReadback {
+            primary_ccr: self.primary_ccr,
+            secondary_ccr: self.secondary_ccr,
+            primary_arr: EXPECTED_PWM_ARR,
+            secondary_arr: EXPECTED_PWM_ARR,
+            outputs_deenergized: self.deenergized,
         }
     }
 }
@@ -34,10 +50,12 @@ impl PwmActuator for FuzzActuator {
 fuzz_target!(|data: &[u8]| {
     let mut ctrl = SafePwmController::new();
     let mut act = FuzzActuator {
-        primary: 0,
-        secondary: 0,
+        primary_ccr: 0,
+        secondary_ccr: 0,
+        deenergized: true,
         fault_led: false,
         corrupt_readback: false,
+        stuck_pin: false,
     };
 
     for chunk in data.chunks(4) {
@@ -49,13 +67,18 @@ fuzz_target!(|data: &[u8]| {
         let flags = chunk[3];
         act.corrupt_readback = (flags & 1) != 0;
         let hb_ok = (flags & 2) != 0;
+        let fault_present = (flags & 4) != 0;
+        act.stuck_pin = (flags & 8) != 0;
 
         match op % 7 {
-            0 => ctrl.handle_command(ControlCommand::Enable),
-            1 => ctrl.handle_command(ControlCommand::Disable),
-            2 => ctrl.handle_command(ControlCommand::SetTargetPermille(val)),
-            3 => ctrl.handle_command(ControlCommand::EnableBreathing { step_permille: val }),
-            4 => ctrl.handle_command(ControlCommand::ClearFault),
+            0 => ctrl.handle_command(ControlCommand::Enable, fault_present),
+            1 => ctrl.handle_command(ControlCommand::Disable, fault_present),
+            2 => ctrl.handle_command(ControlCommand::SetTargetPermille(val), fault_present),
+            3 => ctrl.handle_command(
+                ControlCommand::EnableBreathing { step_permille: val },
+                fault_present,
+            ),
+            4 => ctrl.handle_command(ControlCommand::ClearFault, fault_present),
             5 => ctrl.inject_fault(FaultCode::OverTemperature),
             _ => ctrl.feed_heartbeat(),
         }

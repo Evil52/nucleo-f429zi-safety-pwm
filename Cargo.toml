@@ -9,6 +9,7 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
 
 [workspace.lints.rust]
@@ -35,7 +36,8 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 
 [profile.release]
-opt-level = "s"
+# Aligned with Ferrocene Safety Manual qualified optimization configuration (-C opt-level=2)
+opt-level = 2
 lto = true
 codegen-units = 1
 debug = true

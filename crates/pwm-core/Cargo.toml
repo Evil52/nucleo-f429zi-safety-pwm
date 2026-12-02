@@ -2,6 +2,7 @@
 name = "pwm-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 description = "ISO 26262 safety-critical no_std/no_alloc PWM LED controller with Kani proofs and fault injection"

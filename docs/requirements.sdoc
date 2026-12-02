@@ -4,26 +4,26 @@ TITLE: NUCLEO-F429ZI Safety-Critical PWM LED Software Requirements (ISO 26262 / 
 [REQUIREMENT]
 UID: REQ-SAF-001
 STATUS: Approved
-TITLE: Safe Initialization State
+TITLE: Safe Initialization State (No Auto-Start)
 STATEMENT: >>>
-Upon power-on or reset, the PWM controller SHALL initialize in SafeOff state
-with 0% duty cycle on primary (LD1/PB0) and secondary (LD2/PB7) outputs and
-Fault LED (LD3/PB14) deasserted.
+Upon power-on or normal reset, the firmware SHALL initialize and remain in SafeOff state
+(0% PWM duty, TIM3/TIM4 CCER disabled, PB0 and PB7 actively driven LOW as GPIO outputs,
+and LD3/PB14 deasserted) until an explicit operator Enable command is received.
 <<<
-RATIONALE: Prevents unintended actuation during MCU boot.
-COMMENT: Verified by pwm_core::tests::req_saf_001_starts_in_safe_off and Kani proof.
+RATIONALE: Prevents unintended actuation on power-up or post-reset recovery.
+COMMENT: Verified by pwm_core::tests::req_saf_001_starts_in_safe_off_and_verifies_deenergized and scripts/gdb_verify_regs.gdb.
 
 [REQUIREMENT]
 UID: REQ-SAF-002
 STATUS: Approved
 TITLE: Deterministic Fail-Safe Latching
 STATEMENT: >>>
-Upon detection of any safety fault (OverTemperature, SupplyOutOfRange,
+Upon detection of any safety fault (WatchdogReset, OverTemperature, SupplyOutOfRange,
 HeartbeatTimeout, InvalidCommand, ActuatorPlausibility, or CPU exception),
-the firmware SHALL force all PWM outputs to 0%, assert LD3 (Red Fault LED),
-and latch FaultLatched until an explicit ClearFault transition to SafeOff.
+the firmware SHALL immediately de-energize physical outputs (PB0=LOW, PB7=LOW),
+assert LD3 (Red Fault LED), and latch FaultLatched.
 <<<
-COMMENT: Verified by pwm_core::tests::req_saf_002_fault_injection_forces_safe_state_and_latches and firmware::safe_panic.
+COMMENT: Verified by pwm_core::tests::req_saf_002_and_007_clear_fault_blocked_while_fault_present_and_never_autostarts.
 
 [REQUIREMENT]
 UID: REQ-SAF-003
@@ -38,23 +38,26 @@ COMMENT: Verified by pwm_core::tests::req_saf_003_rejects_out_of_range_commands,
 [REQUIREMENT]
 UID: REQ-SAF-004
 STATUS: Approved
-TITLE: Dual Watchdog Supervision (SW Heartbeat + HW IWDG)
+TITLE: Dual Watchdog Supervision Bounded by Worst-Case LSI Tolerance
 STATEMENT: >>>
-Three consecutive missed software heartbeats SHALL latch HeartbeatTimeout.
-A hardware Independent Watchdog (IWDG, 32 kHz LSI, ~500 ms timeout) SHALL reset
-the STM32F429ZI if the 10 ms control loop stalls.
+Three consecutive violations of the 10 ms DWT cycle-counter window (144_000..=176_000 cycles)
+SHALL latch HeartbeatTimeout. A hardware Independent Watchdog (IWDG, PR=/4, RLR=1175)
+SHALL guarantee MCU reset within 100.1 ms .. 276.7 ms across the full STM32F429 LSI range
+(17..47 kHz, Datasheet Table 42), strictly bounding FTTI < 300 ms.
 <<<
 COMMENT: Verified by pwm_core::tests::req_saf_004_heartbeat_timeout_latches_fault and firmware::watchdog.
 
 [REQUIREMENT]
 UID: REQ-SAF-005
 STATUS: Approved
-TITLE: Actuator Register Readback Plausibility
+TITLE: Unclamped Dual-Channel & Physical Pad Readback Plausibility
 STATEMENT: >>>
-After updating TIM3_CCR3, the controller SHALL read back the hardware register
-and latch ActuatorPlausibility if the readback differs from the commanded duty.
+On every Active tick, the controller SHALL read raw 32-bit TIM3_CCR3, TIM4_CCR2, TIM3_ARR,
+and TIM4_ARR without clamping and latch ActuatorPlausibility on any mismatch.
+In SafeOff and FaultLatched, the controller SHALL verify GPIOB_IDR confirms PB0=LOW and PB7=LOW;
+if physical safe state is not held, IWDG reload SHALL be withheld.
 <<<
-COMMENT: Verified by pwm_core::tests::req_saf_005_plausibility_mismatch_latches_fault.
+COMMENT: Verified by req_saf_005_catches_unclamped_ccr_above_1000_and_secondary_mismatch and req_saf_008_stuck_high_output_withholds_watchdog_feed.
 
 [REQUIREMENT]
 UID: REQ-SAF-006
@@ -66,6 +69,29 @@ Flash RO+X, SRAM RW+XN, Peripherals Device+XN, and a 256-byte No-Access Stack Gu
 triggering MemManage fault on stack overflow.
 <<<
 COMMENT: Implemented in firmware::mpu::init_mpu.
+
+[REQUIREMENT]
+UID: REQ-SAF-007
+STATUS: Approved
+TITLE: Watchdog Reset Latching & Two-Step Fault Recovery
+STATEMENT: >>>
+If RCC_CSR indicates IWDGRSTF or WWDGRSTF at boot, the firmware SHALL immediately latch
+FaultLatched(WatchdogReset) and SHALL NOT energize PWM outputs. ClearFault SHALL be rejected
+while a fault condition remains active, and when accepted SHALL transition ONLY to SafeOff,
+requiring a separate Enable command to resume PWM.
+<<<
+COMMENT: Verified by Kani proof verify_safety_invariants and live IWDG reset test.
+
+[REQUIREMENT]
+UID: REQ-SAF-008
+STATUS: Approved
+TITLE: Preload-Safe Immediate Pin De-Energization
+STATEMENT: >>>
+Safe-state and emergency handlers SHALL bypass TIMx_CCMRx preload (OCxPE=1) by latching
+GPIOB ODR LOW, switching PB0 and PB7 to GPIO Output mode, clearing CCER, writing CCR=0,
+and issuing EGR.UG=1 before stopping timer counters.
+<<<
+COMMENT: Implemented in firmware::pwm_hw::hardware_deenergize_pwm_pins.
 
 [REQUIREMENT]
 UID: REQ-SEC-001
